@@ -10,6 +10,7 @@ import (
 
 type SubscriptionEntry struct {
 	Protocol    string
+	Security    string
 	Server      string
 	Port        int
 	UUID        string
@@ -99,7 +100,7 @@ func (s *Store) SubscriptionByToken(ctx context.Context, token string) (Subscrip
 }
 
 func (s *Store) subscriptionEntries(ctx context.Context, userID int64, token string, aggregate bool) ([]SubscriptionEntry, error) {
-	query := "SELECT i." + s.quote("protocol") + ", COALESCE(NULLIF(n." + s.quote("domain") + ",''), n." + s.quote("server_ip") + "), f." + s.quote("in_port") + ", COALESCE(iu." + s.quote("uuid") + ",''), COALESCE(iu." + s.quote("password") + ",''), COALESCE(i." + s.quote("sni") + ",''), COALESCE(i." + s.quote("public_key") + ",''), COALESCE(i." + s.quote("short_id") + ",''), COALESCE(i." + s.quote("config_json") + ",''), COALESCE(i." + s.quote("remark") + ",''), n." + s.quote("name") + ", COALESCE(lg." + s.quote("name") + ",''), COALESCE(il." + s.quote("status") + ",1), COALESCE(iu." + s.quote("status") + ",1) FROM " + s.quote("inbound_user") + " iu JOIN " + s.quote("inbound") + " i ON i." + s.quote("id") + "=iu." + s.quote("inbound_id") + " JOIN " + s.quote("node") + " n ON n." + s.quote("id") + "=i." + s.quote("node_id") + " JOIN " + s.quote("forward") + " f ON f." + s.quote("id") + "=iu." + s.quote("gost_forward_id") + " LEFT JOIN " + s.quote("landing") + " lg ON lg." + s.quote("id") + "=i." + s.quote("landing_id") + " LEFT JOIN " + s.quote("inbound_line") + " il ON il." + s.quote("user_id") + "=iu." + s.quote("user_id") + " AND il." + s.quote("node_id") + "=i." + s.quote("node_id") + " AND (il." + s.quote("landing_id") + "=i." + s.quote("landing_id") + " OR (il." + s.quote("landing_id") + " IS NULL AND i." + s.quote("landing_id") + " IS NULL)) WHERE iu." + s.quote("user_id") + "=?"
+	query := "SELECT i." + s.quote("protocol") + ", COALESCE(i." + s.quote("security") + ",''), COALESCE(NULLIF(n." + s.quote("domain") + ",''), n." + s.quote("server_ip") + "), f." + s.quote("in_port") + ", COALESCE(iu." + s.quote("uuid") + ",''), COALESCE(iu." + s.quote("password") + ",''), COALESCE(i." + s.quote("sni") + ",''), COALESCE(i." + s.quote("public_key") + ",''), COALESCE(i." + s.quote("short_id") + ",''), COALESCE(i." + s.quote("config_json") + ",''), COALESCE(i." + s.quote("remark") + ",''), n." + s.quote("name") + ", COALESCE(lg." + s.quote("name") + ",''), COALESCE(il." + s.quote("status") + ",1), COALESCE(iu." + s.quote("status") + ",1) FROM " + s.quote("inbound_user") + " iu JOIN " + s.quote("inbound") + " i ON i." + s.quote("id") + "=iu." + s.quote("inbound_id") + " JOIN " + s.quote("node") + " n ON n." + s.quote("id") + "=i." + s.quote("node_id") + " JOIN " + s.quote("forward") + " f ON f." + s.quote("id") + "=iu." + s.quote("gost_forward_id") + " LEFT JOIN " + s.quote("landing") + " lg ON lg." + s.quote("id") + "=i." + s.quote("landing_id") + " LEFT JOIN " + s.quote("inbound_line") + " il ON il." + s.quote("user_id") + "=iu." + s.quote("user_id") + " AND il." + s.quote("node_id") + "=i." + s.quote("node_id") + " AND (il." + s.quote("landing_id") + "=i." + s.quote("landing_id") + " OR (il." + s.quote("landing_id") + " IS NULL AND i." + s.quote("landing_id") + " IS NULL)) WHERE iu." + s.quote("user_id") + "=?"
 	args := []any{userID}
 	if !aggregate {
 		query += " AND iu." + s.quote("sub_token") + "=?"
@@ -115,7 +116,7 @@ func (s *Store) subscriptionEntries(ctx context.Context, userID int64, token str
 	for rows.Next() {
 		var item SubscriptionEntry
 		var lineStatus, userStatus int
-		if err := rows.Scan(&item.Protocol, &item.Server, &item.Port, &item.UUID, &item.Password, &item.SNI,
+		if err := rows.Scan(&item.Protocol, &item.Security, &item.Server, &item.Port, &item.UUID, &item.Password, &item.SNI,
 			&item.PublicKey, &item.ShortID, &item.ConfigJSON, &item.Remark, &item.NodeName, &item.LandingName, &lineStatus, &userStatus); err != nil {
 			return nil, err
 		}

@@ -116,6 +116,11 @@ func (a *API) createInboundRecord(r *http.Request, body map[string]any) (map[str
 		return nil, errors.New("节点不存在")
 	}
 	protocol := strings.ToLower(defaultStringValue(body["protocol"], "shadowsocks"))
+	securityMode := strings.ToLower(strings.TrimSpace(toString(body["security"])))
+	if protocol == "vless_ws" || protocol == "vless-ws" {
+		protocol = "vless"
+		securityMode = "tls"
+	}
 	supported := map[string]bool{"shadowsocks": true, "vless": true, "trojan": true, "vmess": true, "hysteria2": true, "tuic": true, "anytls": true}
 	if !supported[protocol] {
 		return nil, fmt.Errorf("暂不支持的协议:%s", protocol)
@@ -135,9 +140,21 @@ func (a *API) createInboundRecord(r *http.Request, body map[string]any) (map[str
 	sni := sanitizeSNI(toString(body["sni"]))
 	switch protocol {
 	case "shadowsocks":
-		key := make([]byte, 32)
+		method := strings.ToLower(strings.TrimSpace(defaultStringValue(body["method"], "2022-blake3-aes-256-gcm")))
+		allowedMethods := map[string]int{
+			"2022-blake3-aes-256-gcm": 32,
+			"2022-blake3-aes-128-gcm": 16,
+			"aes-256-gcm":             24,
+			"aes-128-gcm":             16,
+			"chacha20-ietf-poly1305":  24,
+		}
+		keyLen, ok := allowedMethods[method]
+		if !ok {
+			return nil, fmt.Errorf("不支持的 Shadowsocks 加密方式:%s", method)
+		}
+		key := make([]byte, keyLen)
 		_, _ = rand.Read(key)
-		cfg, _ := json.Marshal(map[string]any{"method": "2022-blake3-aes-256-gcm", "password": base64.StdEncoding.EncodeToString(key)})
+		cfg, _ := json.Marshal(map[string]any{"method": method, "password": base64.StdEncoding.EncodeToString(key)})
 		values["security"], values["config_json"] = "none", string(cfg)
 	case "vmess":
 		values["security"] = "none"
@@ -147,6 +164,39 @@ func (a *API) createInboundRecord(r *http.Request, body map[string]any) (map[str
 		}
 		values["security"], values["sni"] = "tls", sni
 	case "vless", "trojan":
+		if protocol == "vless" && securityMode == "tls" {
+			host := sanitizeSNI(firstNonEmpty(toString(body["host"]), toString(body["sni"])))
+			if host == "" {
+				return nil, errors.New("VLESS+TLS+WS(CDN) 需要填写 CDN 域名 / Host")
+			}
+			wsPath := strings.TrimSpace(toString(body["path"]))
+			if wsPath == "" {
+				rb := make([]byte, 4)
+				_, _ = rand.Read(rb)
+				wsPath = "/ws-" + hex.EncodeToString(rb)
+			} else if !strings.HasPrefix(wsPath, "/") {
+				wsPath = "/" + wsPath
+			}
+			cdnPort := int(numberOrZero(body["cdnPort"]))
+			if cdnPort < 1 || cdnPort > 65535 {
+				cdnPort = 443
+			}
+			originTLS := true
+			if v, exists := body["originTls"]; exists {
+				if b, ok := v.(bool); ok {
+					originTLS = b
+				}
+			}
+			cfg, _ := json.Marshal(map[string]any{
+				"network":   "ws",
+				"path":      wsPath,
+				"host":      host,
+				"cdnPort":   cdnPort,
+				"originTls": originTLS,
+			})
+			values["security"], values["sni"], values["config_json"] = "tls", host, string(cfg)
+			break
+		}
 		if sni == "" {
 			sni = "www.apple.com"
 		}
@@ -963,6 +1013,10 @@ func singboxDNS() map[string]any {
 
 func buildSingboxInbound(in map[string]any, users []map[string]any) map[string]any {
 	protocol := toString(in["protocol"])
+	security := strings.ToLower(toString(in["security"]))
+	var cfg map[string]any
+	_ = json.Unmarshal([]byte(toString(in["configJson"])), &cfg)
+	isVlessWS := protocol == "vless" && (security == "tls" || strings.EqualFold(toString(cfg["network"]), "ws"))
 	value := map[string]any{"type": protocol, "tag": in["tag"], "listen": "127.0.0.1", "listen_port": in["listenPort"]}
 	userValues := []map[string]any{}
 	for _, user := range users {
@@ -970,7 +1024,7 @@ func buildSingboxInbound(in map[string]any, users []map[string]any) map[string]a
 		switch protocol {
 		case "vless", "vmess":
 			entry["uuid"] = user["uuid"]
-			if protocol == "vless" {
+			if protocol == "vless" && !isVlessWS {
 				entry["flow"] = "xtls-rprx-vision"
 			}
 		case "tuic":
@@ -987,7 +1041,19 @@ func buildSingboxInbound(in map[string]any, users []map[string]any) map[string]a
 		value["method"], value["password"] = cfg["method"], cfg["password"]
 	case "vless", "trojan":
 		value["users"] = userValues
-		value["tls"] = map[string]any{"enabled": true, "server_name": in["sni"], "reality": map[string]any{"enabled": true, "handshake": map[string]any{"server": in["dest"], "server_port": 443}, "private_key": in["privateKey"], "short_id": []any{in["shortId"]}}}
+		if isVlessWS {
+			wsPath := firstNonEmpty(toString(cfg["path"]), "/")
+			value["transport"] = map[string]any{"type": "ws", "path": wsPath}
+			originTLS := true
+			if b, ok := cfg["originTls"].(bool); ok {
+				originTLS = b
+			}
+			if originTLS {
+				value["tls"] = map[string]any{"enabled": true, "server_name": in["sni"], "certificate_path": "/etc/gost/certs/self.crt", "key_path": "/etc/gost/certs/self.key"}
+			}
+		} else {
+			value["tls"] = map[string]any{"enabled": true, "server_name": in["sni"], "reality": map[string]any{"enabled": true, "handshake": map[string]any{"server": in["dest"], "server_port": 443}, "private_key": in["privateKey"], "short_id": []any{in["shortId"]}}}
+		}
 	case "vmess":
 		value["users"] = userValues
 	case "hysteria2", "tuic", "anytls":

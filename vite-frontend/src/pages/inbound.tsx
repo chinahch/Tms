@@ -21,6 +21,7 @@ import {
   setAutoProvisionTarget,
   assignSelf,
   getNodeList,
+  getLandingList,
   getAllUsers,
   getSpeedLimitList,
   getCustomNodes,
@@ -46,6 +47,7 @@ import { getSubscriptionUrl } from "@/api/network";
 export default function InboundPage() {
   const [inbounds, setInbounds] = useState<any[]>([]);
   const [nodes, setNodes] = useState<any[]>([]);
+  const [landings, setLandings] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [speedRules, setSpeedRules] = useState<any[]>([]);
   const [customNodes, setCustomNodes] = useState<any[]>([]);
@@ -56,7 +58,7 @@ export default function InboundPage() {
   const [customLoading, setCustomLoading] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createForm, setCreateForm] = useState<any>({ nodeId: null, protocol: "vless", sni: DEFAULT_SNI, dest: "", remark: "" });
+  const [createForm, setCreateForm] = useState<any>({ nodeId: null, landingId: null, protocol: "vless", sni: DEFAULT_SNI, dest: "", method: "2022-blake3-aes-256-gcm", host: "", path: "", cdnPort: "443", originTls: true, remark: "" });
   const [createLoading, setCreateLoading] = useState(false);
 
   const [oneClickOpen, setOneClickOpen] = useState(false);
@@ -101,19 +103,21 @@ export default function InboundPage() {
 
   const loadAll = async () => {
     try {
-      const [ib, nd, us, sp, cn, at] = await Promise.all([
+      const [ib, nd, us, sp, cn, at, ld] = await Promise.all([
         getInboundList(),
         getNodeList(),
         getAllUsers(),
         getSpeedLimitList(),
         getCustomNodes(),
         getAutoProvisionTargets(),
+        getLandingList(),
       ]);
       if (ib.code === 0) setInbounds(ib.data || []);
       if (nd.code === 0) {
         // 兼容部分反向代理将 status 返回为字符串，否则在线机器会被显示成红色/离线
         setNodes((nd.data || []).map((n: any) => ({ ...n, status: Number(n.status) })));
       }
+      if (ld.code === 0) setLandings(ld.data || []);
       if (us.code === 0) {
         const d: any = us.data;
         setUsers(Array.isArray(d) ? d : (d && d.records ? d.records : []));
@@ -130,13 +134,25 @@ export default function InboundPage() {
     loadAll();
   }, []);
 
-  const protoLabel = (p: string) =>
-    (({ vless: "VLESS-Reality", trojan: "Trojan-Reality", vmess: "VMess", shadowsocks: "Shadowsocks-2022", hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS" } as any)[p] || p);
+  const protoLabel = (p: any) => {
+    if (p && typeof p === "object") {
+      if (p.protocol === "vless" && String(p.security || "").toLowerCase() === "tls") return "VLESS-WS-TLS(CDN)";
+      if (p.protocol === "shadowsocks") {
+        try {
+          const cfg = p.configJson ? JSON.parse(p.configJson) : {};
+          return cfg.method && !String(cfg.method).startsWith("2022-") ? `SS(${cfg.method})` : "Shadowsocks-2022";
+        } catch { return "Shadowsocks-2022"; }
+      }
+      p = p.protocol;
+    }
+    return (({ vless: "VLESS-Reality", vless_ws: "VLESS-WS-TLS(CDN)", trojan: "Trojan-Reality", vmess: "VMess", shadowsocks: "Shadowsocks-2022", hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS" } as any)[p] || p);
+  };
   const isReality = (p: string) => p === "vless" || p === "trojan";
 
   const handleCreate = async () => {
     if (!createForm.nodeId) return toast.error("请选择节点");
     if (isReality(createForm.protocol) && !createForm.sni) return toast.error("Reality 协议需要填 SNI");
+    if (createForm.protocol === "vless_ws" && !cleanSni(createForm.host)) return toast.error("VLESS+TLS+WS(CDN) 需要填写 CDN 域名 / Host");
     setCreateLoading(true);
     try {
       const payload: any = {
@@ -144,9 +160,21 @@ export default function InboundPage() {
         protocol: createForm.protocol,
         remark: createForm.remark,
       };
+      if (createForm.landingId) {
+        payload.landingId = createForm.landingId;
+      }
       if (isReality(createForm.protocol)) {
         payload.sni = cleanSni(createForm.sni);
         payload.dest = createForm.dest;
+      } else if (createForm.protocol === "shadowsocks") {
+        payload.method = createForm.method || "2022-blake3-aes-256-gcm";
+      } else if (createForm.protocol === "vless_ws") {
+        payload.security = "tls";
+        payload.host = cleanSni(createForm.host);
+        payload.sni = cleanSni(createForm.host);
+        payload.path = String(createForm.path || "").trim();
+        payload.cdnPort = Number(createForm.cdnPort) || 443;
+        payload.originTls = Boolean(createForm.originTls);
       }
       const res = await createInbound(payload);
       if (res.code === 0) {
@@ -411,7 +439,7 @@ export default function InboundPage() {
             color="primary"
             variant="flat"
             onPress={() => {
-              setCreateForm({ nodeId: null, protocol: "vless", sni: DEFAULT_SNI, dest: "", remark: "" });
+              setCreateForm({ nodeId: null, landingId: null, protocol: "vless", sni: DEFAULT_SNI, dest: "", method: "2022-blake3-aes-256-gcm", host: "", path: "", cdnPort: "443", originTls: true, remark: "" });
               setCreateOpen(true);
             }}
           >
@@ -482,7 +510,7 @@ export default function InboundPage() {
                 )}
                 <div className="flex flex-wrap gap-1">
                   {nodeInbounds.map((ib) => (
-                    <Chip key={ib.id} size="sm" variant="flat" color="secondary">{protoLabel(ib.protocol)}</Chip>
+                    <Chip key={ib.id} size="sm" variant="flat" color="secondary">{protoLabel(ib)}</Chip>
                   ))}
                 </div>
                 <div className="text-xs text-default-400">
@@ -778,12 +806,16 @@ export default function InboundPage() {
                   ? "无域名借 Reality(SNI 借壳),抗封锁强(推荐)"
                   : createForm.protocol === "vmess"
                   ? "VMess:TCP 无 TLS,无域名,兼容各种老客户端"
+                  : createForm.protocol === "vless_ws"
+                  ? "套 Cloudflare 等 CDN 域名,客户端连 CDN 域名:443(TLS+WS),流量经 gost 计费限速"
                   : ["hysteria2", "tuic", "anytls"].includes(createForm.protocol)
                   ? "自签证书(无域名);客户端需勾选\"允许不安全/insecure\"。Hy2/TUIC 是 QUIC,快"
-                  : "Shadowsocks-2022:无 TLS、任何客户端都通,简单稳"
+                  : "Shadowsocks / SS-2022:无 TLS、兼容全平台客户端,简单稳"
               }
             >
               <SelectItem key="vless">VLESS-Reality(无域名,推荐)</SelectItem>
+              <SelectItem key="vless_ws">VLESS+TLS+WS(CDN)</SelectItem>
+              <SelectItem key="shadowsocks">Shadowsocks(SS / SS-2022)</SelectItem>
               <SelectItem key="trojan">Trojan-Reality(无域名)</SelectItem>
               <SelectItem key="vmess">VMess(无域名,兼容老客户端)</SelectItem>
               <SelectItem key="hysteria2">Hysteria2(QUIC,快,自签证书)</SelectItem>
@@ -800,6 +832,66 @@ export default function InboundPage() {
                 <SelectItem key={n.id}>{n.name}</SelectItem>
               ))}
             </Select>
+            {landings.length > 0 && (
+              <Select
+                label="绑定落地(中转,留空=直连)"
+                placeholder="直连(不走落地)"
+                selectedKeys={createForm.landingId ? [String(createForm.landingId)] : []}
+                onSelectionChange={(k) => {
+                  const v = Array.from(k)[0];
+                  setCreateForm({ ...createForm, landingId: v ? Number(v) : null });
+                }}
+              >
+                {landings.map((l) => (
+                  <SelectItem key={l.id}>{l.name}</SelectItem>
+                ))}
+              </Select>
+            )}
+            {createForm.protocol === "shadowsocks" && (
+              <Select
+                label="SS 加密方式"
+                selectedKeys={[createForm.method || "2022-blake3-aes-256-gcm"]}
+                onSelectionChange={(k) => setCreateForm({ ...createForm, method: String(Array.from(k)[0]) })}
+              >
+                <SelectItem key="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm(推荐)</SelectItem>
+                <SelectItem key="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</SelectItem>
+                <SelectItem key="aes-256-gcm">aes-256-gcm(兼容老客户端)</SelectItem>
+                <SelectItem key="aes-128-gcm">aes-128-gcm</SelectItem>
+                <SelectItem key="chacha20-ietf-poly1305">chacha20-ietf-poly1305</SelectItem>
+              </Select>
+            )}
+            {createForm.protocol === "vless_ws" && (
+              <>
+                <Input
+                  label="CDN 域名 / Host(必填)"
+                  placeholder="例如 cdn.example.com"
+                  value={createForm.host}
+                  onChange={(e) => setCreateForm({ ...createForm, host: e.target.value })}
+                  description="订阅里的连接地址、TLS SNI 和 WS Host 都会用这个域名"
+                />
+                <Input
+                  label="WS 路径(留空自动生成)"
+                  placeholder="/ws"
+                  value={createForm.path}
+                  onChange={(e) => setCreateForm({ ...createForm, path: e.target.value })}
+                />
+                <Input
+                  label="CDN 端口"
+                  type="number"
+                  placeholder="443"
+                  value={String(createForm.cdnPort ?? "443")}
+                  onChange={(e) => setCreateForm({ ...createForm, cdnPort: e.target.value })}
+                  description="Cloudflare HTTPS 常用端口: 443 / 2053 / 2083 / 2087 / 2096 / 8443"
+                />
+                <Switch
+                  size="sm"
+                  isSelected={Boolean(createForm.originTls)}
+                  onValueChange={(v) => setCreateForm({ ...createForm, originTls: v })}
+                >
+                  回源启用 TLS(CF Full 模式开；CF Flexible / 宿主机 Nginx 反代关)
+                </Switch>
+              </>
+            )}
             {isReality(createForm.protocol) && (
               <>
                 <Autocomplete

@@ -186,8 +186,41 @@ func clientLink(entry store.SubscriptionEntry, remark string) string {
 	case "anytls":
 		return "anytls://" + url.User(entry.Password).String() + "@" + address + "?insecure=1&sni=" + url.QueryEscape(entry.SNI) + "#" + fragment
 	default:
+		if isVlessWS(entry) {
+			cfg := entryConfig(entry)
+			host := firstString(mapString(cfg, "host"), entry.SNI, entry.Server)
+			sni := firstString(entry.SNI, host)
+			wsPath := firstString(mapString(cfg, "path"), "/")
+			cdnPort := mapInt(cfg, "cdnPort")
+			if cdnPort < 1 || cdnPort > 65535 {
+				cdnPort = entry.Port
+			}
+			connectAddr := host
+			if strings.Contains(connectAddr, ":") && !strings.HasPrefix(connectAddr, "[") {
+				connectAddr = "[" + connectAddr + "]"
+			}
+			return "vless://" + url.User(entry.UUID).String() + "@" + connectAddr + ":" + strconv.Itoa(cdnPort) + "?encryption=none&security=tls&sni=" + url.QueryEscape(sni) + "&fp=chrome&type=ws&host=" + url.QueryEscape(host) + "&path=" + url.QueryEscape(wsPath) + "#" + fragment
+		}
 		return "vless://" + url.User(entry.UUID).String() + "@" + address + "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=" + url.QueryEscape(entry.SNI) + "&fp=chrome&pbk=" + url.QueryEscape(entry.PublicKey) + "&sid=" + url.QueryEscape(entry.ShortID) + "&type=tcp#" + fragment
 	}
+}
+
+func entryConfig(entry store.SubscriptionEntry) map[string]any {
+	config := map[string]any{}
+	if entry.ConfigJSON != "" {
+		_ = json.Unmarshal([]byte(entry.ConfigJSON), &config)
+	}
+	return config
+}
+
+func isVlessWS(entry store.SubscriptionEntry) bool {
+	if entry.Protocol != "vless" {
+		return false
+	}
+	if strings.EqualFold(entry.Security, "tls") {
+		return true
+	}
+	return strings.EqualFold(mapString(entryConfig(entry), "network"), "ws")
 }
 
 func buildClashProxies(output store.SubscriptionOutput) []map[string]any {
@@ -205,7 +238,21 @@ func buildClashProxies(output store.SubscriptionOutput) []map[string]any {
 		proxy := map[string]any{"name": name, "server": entry.Server, "port": entry.Port, "udp": true}
 		switch entry.Protocol {
 		case "vless":
-			proxy["type"], proxy["uuid"], proxy["network"], proxy["tls"], proxy["flow"], proxy["servername"], proxy["client-fingerprint"], proxy["reality-opts"] = "vless", entry.UUID, "tcp", true, "xtls-rprx-vision", entry.SNI, "chrome", map[string]any{"public-key": entry.PublicKey, "short-id": entry.ShortID}
+			if isVlessWS(entry) {
+				cfg := entryConfig(entry)
+				host := firstString(mapString(cfg, "host"), entry.SNI, entry.Server)
+				sni := firstString(entry.SNI, host)
+				wsPath := firstString(mapString(cfg, "path"), "/")
+				cdnPort := mapInt(cfg, "cdnPort")
+				if cdnPort < 1 || cdnPort > 65535 {
+					cdnPort = entry.Port
+				}
+				proxy["server"], proxy["port"] = host, cdnPort
+				proxy["type"], proxy["uuid"], proxy["network"], proxy["tls"], proxy["servername"], proxy["client-fingerprint"] = "vless", entry.UUID, "ws", true, sni, "chrome"
+				proxy["ws-opts"] = map[string]any{"path": wsPath, "headers": map[string]string{"Host": host}}
+			} else {
+				proxy["type"], proxy["uuid"], proxy["network"], proxy["tls"], proxy["flow"], proxy["servername"], proxy["client-fingerprint"], proxy["reality-opts"] = "vless", entry.UUID, "tcp", true, "xtls-rprx-vision", entry.SNI, "chrome", map[string]any{"public-key": entry.PublicKey, "short-id": entry.ShortID}
+			}
 		case "trojan":
 			proxy["type"], proxy["password"], proxy["sni"], proxy["client-fingerprint"], proxy["reality-opts"] = "trojan", entry.Password, entry.SNI, "chrome", map[string]any{"public-key": entry.PublicKey, "short-id": entry.ShortID}
 		case "vmess":

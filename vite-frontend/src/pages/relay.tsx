@@ -114,8 +114,19 @@ export default function RelayPage() {
     loadAll();
   }, []);
 
-  const protoLabel = (p: string) =>
-    (({ vless: "VLESS-Reality", trojan: "Trojan-Reality", vmess: "VMess", shadowsocks: "Shadowsocks-2022", hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS" } as any)[p] || p);
+  const protoLabel = (p: any) => {
+    if (p && typeof p === "object") {
+      if (p.protocol === "vless" && String(p.security || "").toLowerCase() === "tls") return "VLESS-WS-TLS(CDN)";
+      if (p.protocol === "shadowsocks") {
+        try {
+          const cfg = p.configJson ? JSON.parse(p.configJson) : {};
+          return cfg.method && !String(cfg.method).startsWith("2022-") ? `SS(${cfg.method})` : "Shadowsocks-2022";
+        } catch { return "Shadowsocks-2022"; }
+      }
+      p = p.protocol;
+    }
+    return (({ vless: "VLESS-Reality", trojan: "Trojan-Reality", vmess: "VMess", shadowsocks: "Shadowsocks-2022", hysteria2: "Hysteria2", tuic: "TUIC", anytls: "AnyTLS" } as any)[p] || p);
+  };
   const landingById = (id: any) => landings.find((l) => l.id === id);
   const lineName = (nodeName?: string, landingName?: string) =>
     [nodeName, landingName].map((name) => String(name || "").trim()).filter(Boolean).join(" · ");
@@ -351,7 +362,7 @@ export default function RelayPage() {
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {ln.inbounds.map((ib: any) => (
-                    <Chip key={ib.id} size="sm" variant="flat" color="secondary">{protoLabel(ib.protocol)}</Chip>
+                    <Chip key={ib.id} size="sm" variant="flat" color="secondary">{protoLabel(ib)}</Chip>
                   ))}
                 </div>
                 <Switch
