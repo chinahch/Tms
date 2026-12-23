@@ -1011,6 +1011,28 @@ func singboxDNS() map[string]any {
 	}
 }
 
+func splitWSEarlyData(rawPath string, fallback int) (string, int) {
+	clean := rawPath
+	ed := fallback
+	if idx := strings.Index(rawPath, "?"); idx >= 0 {
+		clean = rawPath[:idx]
+		query := rawPath[idx+1:]
+		for _, pair := range strings.Split(query, "&") {
+			kv := strings.SplitN(pair, "=", 2)
+			if len(kv) == 2 && strings.EqualFold(kv[0], "ed") {
+				var parsed int
+				if _, err := fmt.Sscanf(kv[1], "%d", &parsed); err == nil && parsed > 0 {
+					ed = parsed
+				}
+			}
+		}
+	}
+	if clean == "" {
+		clean = "/"
+	}
+	return clean, ed
+}
+
 func buildSingboxInbound(in map[string]any, users []map[string]any) map[string]any {
 	protocol := toString(in["protocol"])
 	security := strings.ToLower(toString(in["security"]))
@@ -1042,8 +1064,14 @@ func buildSingboxInbound(in map[string]any, users []map[string]any) map[string]a
 	case "vless", "trojan":
 		value["users"] = userValues
 		if isVlessWS {
-			wsPath := firstNonEmpty(toString(cfg["path"]), "/")
-			value["transport"] = map[string]any{"type": "ws", "path": wsPath}
+			rawPath := firstNonEmpty(toString(cfg["path"]), "/")
+			wsPath, maxED := splitWSEarlyData(rawPath, int(numberOrZero(cfg["maxEarlyData"])))
+			transport := map[string]any{"type": "ws", "path": wsPath}
+			if maxED > 0 {
+				transport["max_early_data"] = maxED
+				transport["early_data_header_name"] = "Sec-WebSocket-Protocol"
+			}
+			value["transport"] = transport
 			originTLS := true
 			if b, ok := cfg["originTls"].(bool); ok {
 				originTLS = b

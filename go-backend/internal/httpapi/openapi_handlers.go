@@ -190,7 +190,12 @@ func clientLink(entry store.SubscriptionEntry, remark string) string {
 			cfg := entryConfig(entry)
 			host := firstString(mapString(cfg, "host"), entry.SNI, entry.Server)
 			sni := firstString(entry.SNI, host)
-			wsPath := firstString(mapString(cfg, "path"), "/")
+			rawPath := firstString(mapString(cfg, "path"), "/")
+			cleanPath, maxED := splitWSEarlyData(rawPath, mapInt(cfg, "maxEarlyData"))
+			linkPath := cleanPath
+			if maxED > 0 {
+				linkPath = cleanPath + "?ed=" + strconv.Itoa(maxED)
+			}
 			cdnPort := mapInt(cfg, "cdnPort")
 			if cdnPort < 1 || cdnPort > 65535 {
 				cdnPort = entry.Port
@@ -199,7 +204,7 @@ func clientLink(entry store.SubscriptionEntry, remark string) string {
 			if strings.Contains(connectAddr, ":") && !strings.HasPrefix(connectAddr, "[") {
 				connectAddr = "[" + connectAddr + "]"
 			}
-			return "vless://" + url.User(entry.UUID).String() + "@" + connectAddr + ":" + strconv.Itoa(cdnPort) + "?encryption=none&security=tls&sni=" + url.QueryEscape(sni) + "&fp=chrome&type=ws&host=" + url.QueryEscape(host) + "&path=" + url.QueryEscape(wsPath) + "#" + fragment
+			return "vless://" + url.User(entry.UUID).String() + "@" + connectAddr + ":" + strconv.Itoa(cdnPort) + "?encryption=none&security=tls&sni=" + url.QueryEscape(sni) + "&fp=chrome&type=ws&host=" + url.QueryEscape(host) + "&path=" + url.QueryEscape(linkPath) + "#" + fragment
 		}
 		return "vless://" + url.User(entry.UUID).String() + "@" + address + "?encryption=none&flow=xtls-rprx-vision&security=reality&sni=" + url.QueryEscape(entry.SNI) + "&fp=chrome&pbk=" + url.QueryEscape(entry.PublicKey) + "&sid=" + url.QueryEscape(entry.ShortID) + "&type=tcp#" + fragment
 	}
@@ -242,14 +247,20 @@ func buildClashProxies(output store.SubscriptionOutput) []map[string]any {
 				cfg := entryConfig(entry)
 				host := firstString(mapString(cfg, "host"), entry.SNI, entry.Server)
 				sni := firstString(entry.SNI, host)
-				wsPath := firstString(mapString(cfg, "path"), "/")
+				rawPath := firstString(mapString(cfg, "path"), "/")
+				cleanPath, maxED := splitWSEarlyData(rawPath, mapInt(cfg, "maxEarlyData"))
 				cdnPort := mapInt(cfg, "cdnPort")
 				if cdnPort < 1 || cdnPort > 65535 {
 					cdnPort = entry.Port
 				}
 				proxy["server"], proxy["port"] = host, cdnPort
 				proxy["type"], proxy["uuid"], proxy["network"], proxy["tls"], proxy["servername"], proxy["client-fingerprint"] = "vless", entry.UUID, "ws", true, sni, "chrome"
-				proxy["ws-opts"] = map[string]any{"path": wsPath, "headers": map[string]string{"Host": host}}
+				wsOpts := map[string]any{"path": cleanPath, "headers": map[string]string{"Host": host}}
+				if maxED > 0 {
+					wsOpts["max-early-data"] = maxED
+					wsOpts["early-data-header-name"] = "Sec-WebSocket-Protocol"
+				}
+				proxy["ws-opts"] = wsOpts
 			} else {
 				proxy["type"], proxy["uuid"], proxy["network"], proxy["tls"], proxy["flow"], proxy["servername"], proxy["client-fingerprint"], proxy["reality-opts"] = "vless", entry.UUID, "tcp", true, "xtls-rprx-vision", entry.SNI, "chrome", map[string]any{"public-key": entry.PublicKey, "short-id": entry.ShortID}
 			}
